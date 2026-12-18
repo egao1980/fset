@@ -253,6 +253,28 @@
     '(threads:with-mutex (*Memory-Barrier-Lock*)
        nil)))
 
+#+miser
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (require "miser-thread"))
+
+#+miser
+(progn
+  (defun make-lock (&optional name)
+    (apply #'miser-thread:make-mutex (and name `(:name ,(string name)))))
+  (defmacro with-lock ((lock &key (wait? t)) &body body)
+    `(miser-thread:with-mutex (,lock :wait-p ,wait?)
+       . ,body))
+  ;; Miser has no public memory barrier; as for ABCL, grabbing a lock
+  ;; suffices.
+  (deflex *Memory-Barrier-Lock*
+      (miser-thread:make-mutex :name "Memory Barrier Lock"))
+  (defmacro read-memory-barrier ()
+    '(miser-thread:with-mutex (*Memory-Barrier-Lock*)
+      nil))
+  (defmacro write-memory-barrier ()
+    '(miser-thread:with-mutex (*Memory-Barrier-Lock*)
+      nil)))
+
 (defmacro with-lock-maybe ((lock &key (wait? t)) &body body)
   "If `lock' is nonnull, locks it around `body'; otherwise just executes `body'."
   (let ((lock-var (gensym "LOCK-"))
@@ -393,6 +415,10 @@
   (code-char (+ code (ash bits 8))))
 
 #+ecl
+(defun make-char (code bits)
+  (code-char (+ code (ash bits 8))))
+
+#+miser
 (defun make-char (code bits)
   (code-char (+ code (ash bits 8))))
 
