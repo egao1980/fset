@@ -168,6 +168,14 @@ in which case the expression must evaluate to a set, all of whose elements
 become elements of the result set."
   (expand-set-constructor-form 'wb-set 'empty-wb-set args compare-fn-name))
 
+(defmacro wb-lexi-set (&rest args)
+  "Constructs a wb-set ordered by `compare-lexi', according to the supplied
+argument subforms.  Each argument subform can be an expression, whose value
+will be an element of the result set; or a list of the form ($ `expression'),
+in which case the expression must evaluate to a set, all of whose elements
+become elements of the result set."
+  (expand-set-constructor-form 'wb-set 'empty-wb-set args ''compare-lexi))
+
 (defmacro ch-set (&rest args)
   "Constructs a ch-set according to the supplied argument subforms.  Each
 argument subform can be an expression, whose value will be an element of the
@@ -309,6 +317,18 @@ of the result bag is the sum of its multiplicities as supplied by each of the
 argument subforms."
   (expand-bag-constructor-form 'wb-bag 'empty-wb-bag args compare-fn-name))
 
+(defmacro wb-lexi-bag (&rest args)
+  "Constructs a wb-bag ordered by `compare-lexi', according to the supplied
+argument subforms.  Each argument subform can be an expression, whose value will
+be added to the bag with multiplicity 1; or a list of the form ($ `expression'),
+in which case the expression must evaluate to a bag (or a set), which is
+bag-summed into the result; or a list of the form (% `expression1'
+`expression2') (called a \"multi-arg\"), which indicates that the value of
+`expression1' is bag-summed into the result with multiplicity given by the value
+of `expression2'.  That is, the multiplicity of each element of the result bag
+is the sum of its multiplicities as supplied by each of the argument subforms."
+  (expand-bag-constructor-form 'wb-bag 'empty-wb-bag args ''compare-lexi))
+
 (defmacro ch-bag (&rest args)
   "Constructs a ch-bag according to the supplied argument subforms.  Each
 argument subform can be an expression, whose value will be added to the bag
@@ -349,7 +369,7 @@ argument subforms."
     (labels ((add-splice-args (splice-args result)
 	       (if (null splice-args) result
 		 (if (= (length (car splice-args)) 2)
-		     `(bag-sum ,(cadar splice-args)
+		     `(bag-sum (or ,(cadar splice-args) (bag))
 			       ,(add-splice-args (cdr splice-args) result))
 		   (error "A splice-arg to the `~S' macro must be of the form~@
 			   ($ <sub-bag>) -- not ~S"
@@ -466,6 +486,37 @@ more than one argument subform, its associated value will be given by the
 rightmost such subform."
   (expand-map-constructor-form 'fset2:wb-map 'fset2:empty-wb-map args key-compare-fn-name val-compare-fn-name))
 
+(defmacro wb-lexi-map (&rest args)
+  "Constructs a wb-map ordered by `compare-lexi', according to the supplied
+argument subforms.  Each argument subform can be a list of the form (`key-expr'
+`value-expr'), denoting a mapping from the value of `key-expr' to the value of
+`value-expr'; or a list of the form ($ `expression'), in which case the
+expression must evaluate to a map, denoting all its mappings; or the symbol
+`:default', in which case the next argument subform is a form whose value will
+become the map's default.  As a convenience, if a subform is ($ `expression')
+and the expression evaluates to `nil', it will be treated as an empty map.  The
+result is constructed from the denoted mappings in left-to-right order; so if a
+given key is supplied by more than one argument subform, its associated value
+will be given by the rightmost such subform."
+  (expand-map-constructor-form 'wb-map 'empty-wb-map args ''compare-lexi))
+(defmacro fset2:wb-lexi-map (&rest args)
+  "Constructs a wb-map ordered by `compare-lexi', according to the supplied
+argument subforms.  Each argument subform can be a list of the form (`key-expr'
+`value-expr'), denoting a mapping from the value of `key-expr' to the value of
+`value-expr'; or a list of the form ($ `expression'), in which case the
+expression must evaluate to a map, denoting all its mappings; or the symbol
+`:default' followed by a form; or the symbol `:no-default'.  If `:default' is
+supplied, the map's default is the value of the subsequent form; if
+`:no-default' is supplied, the map has no default; if neither, the map's default
+is `nil'.
+
+As a convenience, if a subform is ($ `expression') and the expression evaluates
+to `nil', it will be treated as an empty map.  The result is constructed from
+the denoted mappings in left-to-right order; so if a given key is supplied by
+more than one argument subform, its associated value will be given by the
+rightmost such subform."
+  (expand-map-constructor-form 'fset2:wb-map 'fset2:empty-wb-map args ''compare-lexi))
+
 (defmacro ch-map (&rest args)
   "Constructs a ch-map according to the supplied argument subforms.  Each
 argument subform can be a list of the form (`key-expr' `value-expr'), denoting
@@ -562,11 +613,8 @@ rightmost such subform."
 			     type-name (car args)))
 		     ((eq (caar args) '$)
 		      (if (eq result empty-form)
-			  (recur (cdr args) (cadar args))
-			(recur (cdr args) `(let ((submap ,(cadar args))
-						 (result ,result))
-					     (if submap (map-union result submap)
-					       result)))))
+			  (recur (cdr args) `(or ,(cadar args) (,empty-fn)))
+			(recur (cdr args) `(map-union ,result (or ,(cadar args) (,empty-fn))))))
 		     (t
 		      (recur (cdr args) `(with ,result ,(caar args) ,(cadar args)))))))
       (recur args empty-form))))
@@ -747,10 +795,13 @@ value will be given by the rightmost such subform."
 	(cond ((eq arg ':default) (pop args))
 	      ((eq arg ':no-default))
 	      ((and (listp arg) (eq (car arg) '$))
-	       (let ((tmp (gensymx #:tmp-)))
-		 (setq result `(let ((,tmp ,result))
-				 (do-map (x y ,(cadr arg))
-				   (includef ,tmp x y))
+	       (let ((tmp (gensymx #:tmp-))
+		     (splice (gensymx #:splice-)))
+		 (setq result `(let ((,tmp ,result)
+				     (,splice ,(cadr arg)))
+				 (when ,splice
+				   (do-map (x y ,splice)
+				     (includef ,tmp x y)))
 				 ,tmp))))
 	      (t
 	       (setq result `(with ,result ,(car arg) ,(cadr arg)))))))))
@@ -866,7 +917,7 @@ expression must evaluate to a tuple, denoting all its mappings.  The result is
 constructed from the denoted mappings in left-to-right order; so if a given key
 is supplied by more than one argument subform, its associated value will be
 given by the rightmost such subform."
-  (expand-tuple-constructor-form 'tuple args))
+  (expand-tuple-constructor-form 'tuple args 'empty-tuple))
 
 (defmacro dyn-tuple (&rest args)
   "Constructs a dyn-tuple according to the supplied argument subforms.  Each
@@ -877,9 +928,9 @@ tuple, denoting all its mappings.  The result is constructed from the denoted
 mappings in left-to-right order; so if a given key is supplied by more than one
 argument subform, its associated value will be given by the rightmost such
 subform."
-  (expand-tuple-constructor-form 'dyn-tuple args))
+  (expand-tuple-constructor-form 'dyn-tuple args 'empty-dyn-tuple))
 
-(defun expand-tuple-constructor-form (type-name args)
+(defun expand-tuple-constructor-form (type-name args empty-fn)
   (labels ((recur (args result)
 	     (cond ((null args) result)
 		   ((not (and (listp (car args))
@@ -888,14 +939,12 @@ subform."
 			    lists, or ($ x) subforms -- not ~S"
 			   type-name (car args)))
 		   ((eq (caar args) '$)
-		    (if (equal result (ecase type-name
-					(tuple `(empty-tuple))
-					(dyn-tuple `(empty-dyn-tuple))))
-			(recur (cdr args) (cadar args))
-		      (recur (cdr args) `(tuple-merge ,result ,(cadar args)))))
+		    (if (equal result `(,empty-fn))
+			(recur (cdr args) `(or ,(cadar args) (tuple)))
+		      (recur (cdr args) `(tuple-merge ,result (or ,(cadar args) (tuple))))))
 		   (t
 		    (recur (cdr args) `(with ,result ,(caar args) ,(cadar args)))))))
-    (recur args `(empty-tuple))))
+    (recur args `(,empty-fn))))
 
 
 (defmacro 2-relation (&rest args)
@@ -1033,6 +1082,59 @@ contains the pairs <1, a>, <1, b>, <2, a>, and <2, b>."
 			  (recur (cdr subforms)
 				 `(with ,result ,(car subform) ,(cadr subform)))))))))
       (recur subforms empty-form))))
+
+
+(defmacro bijection (&rest args)
+  "Constructs a bijection of the default implementation according to the supplied
+argument subforms.  Each argument subform can be a list of the form (`key-expr'
+`value-expr'), denoting a mapping from the value of `key-expr' to the value of
+`value-expr'; or a list of the form ($ `expression'), in which case the
+expression must evaluate to a bijection, all of whose mappings will be
+included in the result."
+  (expand-bijection-constructor-form 'bijection 'empty-bijection args))
+
+(defmacro ch-bijection (&rest args)
+  "Constructs a ch-bijection according to the supplied argument subforms.
+Each argument subform can be a list of the form (`key-expr' `value-expr'),
+denoting a mapping from the value of `key-expr' to the value of `value-expr';
+or a list of the form ($ `expression'), in which case the expression must
+evaluate to a bijection, all of whose mappings will be included in the
+result."
+  (expand-bijection-constructor-form 'ch-bijection 'empty-ch-bijection args))
+
+(defmacro ch-custom-bijection (key-compare-fn-name val-compare-fn-name &rest args)
+  "Constructs a ch-bijection with a custom ordering, according to the supplied
+argument subforms.  `key-compare-fn-name' and `val-compare-fn-name' must be
+symbols naming the comparison functions to be used for keys and values
+respectively.  Each argument subform can be a list of the form \(`key-expr'
+`value-expr'\), denoting a mapping from the value of `key-expr' to the value of
+`value-expr'; or a list of the form ($ `expression'), in which case the
+expression must evaluate to a bijection, all of whose mappings will be included
+in the result."
+  (expand-bijection-constructor-form 'ch-bijection 'empty-ch-bijection args
+				      key-compare-fn-name val-compare-fn-name))
+
+
+(defun expand-bijection-constructor-form (type-name empty-fn subforms
+					  &optional key-compare-fn-name val-compare-fn-name)
+  (let ((empty-form `(,empty-fn . ,(and (or key-compare-fn-name val-compare-fn-name)
+					`(:key-compare-fn-name ,key-compare-fn-name
+					  :val-compare-fn-name ,val-compare-fn-name)))))
+    (rlabels (recur subforms empty-form)
+      (recur (subforms result)
+	(if (null subforms) result
+	  (let ((subform (car subforms)))
+	    (cond ((not (and (listp subform)
+			     (= (length subform) 2)))
+		   (error "Subforms for ~S must all be pairs expressed as 2-element~@
+			   lists, or ($ x) subforms -- not ~S"
+			  type-name subform))
+		  ((eq (car subform) '$)
+		   (error "Bijection splicing not implemented yet"))
+		  (t
+		   (recur (cdr subforms)
+			  `(with ,result ,(car subform) ,(cadr subform)))))))))))
+
 
 
 ;;; ================================================================================
@@ -1189,7 +1291,8 @@ contains the pairs <1, a>, <1, b>, <2, a>, and <2, b>."
 		     (if (eql #\[ (peek-char nil stream nil nil t))
 			 (progn
 			   (read-char stream t nil t)
-			   (let ((stuff (read-delimited-list #\] stream t)))
+			   (let ((*package* (symbol-package 'wb-map))
+				 ((stuff (read-delimited-list #\] stream t))))
 			     (unless (equal stuff '(no default))
 			       (error "Unexpected map default syntax")))
 			   (values pairs 'no-default key-cfn-name val-cfn-name))
@@ -1246,7 +1349,8 @@ contains the pairs <1, a>, <1, b>, <2, a>, and <2, b>."
 	  (if (eql #\[ (peek-char nil stream nil nil t))
 	      (progn
 		(read-char stream t nil t)
-		(let ((stuff (read-delimited-list #\] stream t)))
+		(let ((*package* (symbol-package 'wb-seq))
+		      ((stuff (read-delimited-list #\] stream t))))
 		  (unless (equal stuff '(no default))
 		    (error "Unexpected seq default syntax")))
 		(fset2:without-default seq))

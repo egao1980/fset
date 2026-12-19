@@ -1,4 +1,5 @@
 @settitle Modern Common Lisp with FSet
+@documentlanguage en_US
 
 @node Top
 @top Modern Common Lisp with FSet
@@ -6,7 +7,7 @@
 @syncodeindex fn cp
 @syncodeindex tp cp
 
-Version 1.0 (for FSet v2.4.2)
+Version 1.1 (for FSet v2.4.5)
 
 © 2026 Scott L. Burson
 
@@ -19,9 +20,10 @@ adapt, or build upon the material, you must license the modified material under 
 This document contains no LLM-generated text --- zero, zip, nada.  (Yes, I do use em-dashes and
 semicolons; yes, I have written every one myself.)
 
-For errors noticed or other suggestions, please file issues on
-@uref{https://gitlab.common-lisp.net/fset/fset/-/work_items, Common-Lisp.Net's GitLab instance} or
-@uref{https://github.com/slburson/fset/issues, GitHub}.
+The FSet source code can be found at @uref{https://gitlab.common-lisp.net/fset/fset,
+Common-Lisp.Net's GitLab instance} or @uref{https://github.com/slburson/fset, GitHub}.  If you
+notice any errors in this book or have any other suggestions, please file issues at one of those two
+sites.
 
 
 @c ================================================================================
@@ -34,7 +36,7 @@ For errors noticed or other suggestions, please file issues on
 @end ifhtml
 
 @ifnothtml
-@macro href{text, reference}
+@macro href{reference, text}
 \text\ (@pxref{\reference\})
 @end macro
 @end ifnothtml
@@ -47,6 +49,33 @@ For errors noticed or other suggestions, please file issues on
 @c ``InLine Comment'' (comment text is brace-delimited rather than newline-delimited)
 @macro ilc{stuff}
 @end macro
+
+@ifhtml
+@macro strike{text}
+@c This comment line prevents ``@html should only appear at the beginning of a line'' warnings.
+@html
+<s>
+@end html
+\text\
+@html
+</s>
+@end html
+@end macro
+@end ifhtml
+
+@iftex
+@macro strike{text}
+@math{\text{\textless{}span style="text-decoration:line-through;"\textgreater{}\text}\textless{}/span\textgreater{}}
+@end macro
+@end iftex
+
+@ifnothtml
+@ifnottex
+@macro strike{text}
+[[\text\]]
+@end macro
+@end ifnottex
+@end ifnothtml
 
 @c ``hrule'': A horizontal rule in HTML.
 @macro hrule{}
@@ -131,7 +160,7 @@ FSet Collection Types
   Complement Sets
   The Bleeding Edge
     List Relations and Query Registries
-     Interval Sets
+    Interval Sets
     Bounded Sets
 Iterating over FSet Collections
   The @code{do-} Macros

@@ -2072,6 +2072,7 @@ if it changed, if `transient-id' is supplied."
 	n))))
 
 (defun ch-map-tree-lookup (tree key key-hash-fn key-cmp-fn &optional (depth 0))
+  "On success, returns `t', the value, and the key found."
   (ch-map/bag-tree-lookup tree key key-hash-fn key-cmp-fn depth #'wb-map-tree-lookup))
 
 (defun ch-map/bag-tree-lookup (tree key key-hash-fn key-cmp-fn depth collision-fn)
@@ -2973,7 +2974,8 @@ if it changed, if `transient-id' is supplied."
   (rlabels (rec map-tree set-tree 0)
     (rec (map-tree set-tree depth)
       (declare (type (integer 0 64) depth))
-      (cond ((or (null map-tree) (null set-tree)) nil)
+      (cond ((null map-tree) nil)
+	    ((null set-tree) map-tree)
 	    ((and (consp map-tree) (consp set-tree))
 	     (if (= (the fixnum (caar map-tree)) (the fixnum (car set-tree)))
 		 (let ((result (wb-map-tree-restrict-not (cdr map-tree) (cdr set-tree) key-cmp-fn)))

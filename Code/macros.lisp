@@ -881,6 +881,20 @@ executes `body'.  When done, returns `value'.
        (let ((,var (funcall ,it-var :get)))
 	 . ,body))))
 
+(defmacro do-pairs ((var-a var-b iterable &optional value) &body body)
+  "Here `iterable' is any object for which there is a method on `iterator', q.v.,
+Calls `iterator' on `iterable', passing no keyword arguments, to obtain an
+iterator.  Binds `var-a' and `var-b' to the successive pairs returned by the
+iterator as two values, and executes `body'.  When done, returns `value'.
+
+\(To pass keyword arguments to the `iterator' call, use `do-pair-iterator'.\)"
+  (let ((it-var (gensymx #:it-)))
+    `(do ((,it-var (iterator ,iterable)))
+	 ((funcall ,it-var ':done?)
+	  ,value)
+       (let ((,var-a ,var-b (funcall ,it-var :get)))
+	 . ,body))))
+
 (defmacro do-iterator ((var iter &optional value) &body body)
   "Here `iter' is any object that conforms to the FSet stateful iterator
 protocol; these are normally constructed by calling `iterator', q.v.
@@ -1908,6 +1922,24 @@ the iteration order."
 	   (,rel2-var ,rel2)
 	   ((,hmorg1-var (ch-2-relation-org ,rel1-var))
 	    (,hmorg2-var (ch-2-relation-org ,rel2-var))))
+       (if (or (eq ,hmorg1-var ,hmorg2-var)
+	       (and (eq (hash-map-org-key-hash-fn ,hmorg1-var) (hash-map-org-key-hash-fn ,hmorg2-var))
+		    (eq (hash-map-org-key-compare-fn ,hmorg1-var) (hash-map-org-key-compare-fn ,hmorg2-var))
+		    (eq (hash-map-org-val-hash-fn ,hmorg1-var) (hash-map-org-val-hash-fn ,hmorg2-var))
+		    (eq (hash-map-org-val-compare-fn ,hmorg1-var) (hash-map-org-val-compare-fn ,hmorg2-var))))
+	   (let ((,hmorg-var ,hmorg1-var))
+	     ,then)
+	 ,else))))
+
+(defmacro if-same-ch-bijection-orgs ((b1 b2 hmorg-var) then else)
+  (let ((b1-var (gensymx #:b1-))
+	(b2-var (gensymx #:b2-))
+	(hmorg1-var (gensymx #:hmorg1-))
+	(hmorg2-var (gensymx #:hmorg2-)))
+    `(let ((,b1-var ,b1)
+	   (,b2-var ,b2)
+	   ((,hmorg1-var (ch-bijection-org ,b1-var))
+	    (,hmorg2-var (ch-bijection-org ,b2-var))))
        (if (or (eq ,hmorg1-var ,hmorg2-var)
 	       (and (eq (hash-map-org-key-hash-fn ,hmorg1-var) (hash-map-org-key-hash-fn ,hmorg2-var))
 		    (eq (hash-map-org-key-compare-fn ,hmorg1-var) (hash-map-org-key-compare-fn ,hmorg2-var))

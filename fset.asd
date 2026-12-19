@@ -13,7 +13,7 @@
 See: https://gitlab.common-lisp.net/fset/fset/-/wikis/home
 "
   :author "Scott L. Burson <Scott@sympoiesis.com>"
-  :version "2.4.4"
+  :version "2.5.0"
   :homepage "https://gitlab.common-lisp.net/fset/fset/-/wikis/home"
   :source-control "https://github.com/slburson/fset"
   :license "BSD-2-Clause"
@@ -37,11 +37,10 @@ See: https://gitlab.common-lisp.net/fset/fset/-/wikis/home
 	     (:file "tuples")
 	     (:file "interval")
 	     (:file "relations")
+	     (:file "bijections")
 	     (:file "complement-sets")
 	     (:file "bounded-sets")
 	     (:file "transients")
-	     (:file "testing-0")
-	     (:file "testing-1")
 	     (:file "post")
 	     #+swank
 	     (:file "swank")
@@ -54,7 +53,9 @@ See: https://gitlab.common-lisp.net/fset/fset/-/wikis/home
   :perform (test-op (o c) (symbol-call :fset :run-test-suite 200))
   :components
   ((:module "Code"
-	    :components ((:file "testing")))))
+	    :components
+	    ((:file "testing-0")
+	     (:file "testing-1")))))
 
 (defsystem :FSet/Iterate
   :description "FSet definitions for the Iterate macro."
@@ -72,7 +73,7 @@ See: https://gitlab.common-lisp.net/fset/fset/-/wikis/home
 (defsystem :FSet/Iterate/test
   :description "Test system for FSet/Iterate"
   :depends-on (:fset/iterate)
-  :perform (test-op (o c) (symbol-call :fset/iterate/test :test-fset/iterate))
+  :perform (test-op (o c) (symbol-call :fset.iterate.test :test-fset/iterate))
   :components ((:module "Code"
 		:serial t
 		:components ((:file "iterate-tests")))))
@@ -93,7 +94,7 @@ See: https://gitlab.common-lisp.net/fset/fset/-/wikis/home
 (defsystem :FSet/Jzon/test
   :description "Test system for FSet/Iterate"
   :depends-on (:fset/jzon)
-  :perform (test-op (o c) (symbol-call :fset/jzon/test :test-fset/jzon))
+  :perform (test-op (o c) (symbol-call :fset.jzon.test :test-fset/jzon))
   :components ((:module "Code"
 		:serial t
 		:components ((:file "jzon-tests")))))

@@ -108,7 +108,7 @@
 	    (:copier nil))
   "A class of functional tuples represented as vectors with dynamically-
 reordered key vectors.  This is the default implementation of tuples in FSet."
-  ;; A `Tuple-Desc'.
+  ;; A `tuple-desc'.
   (descriptor nil :read-only t)
   ;; A vector of value chunks (vectors) (all these vectors being simple).
   (contents nil :read-only t)
@@ -117,6 +117,142 @@ reordered key vectors.  This is the default implementation of tuples in FSet."
 
 (define-cross-type-compare-methods dyn-tuple)
 
+(defmacro define-tuple-class (name-and-opts &body body)
+  "A tuple class is a subclass of `fset:dyn-tuple', for which we arrange that
+operations `with' and `less' return a new instance of the same class.  A tuple
+class can have ordinary slots; the values of these are copied to the new
+instance, unless their declarations are marked with `:discard-on-copy t'.
+As usual, ordinary slots are mutable unless marked with `:read-only t'.
+Tuple classes are structure classes, and thus support only single inheritance.
+
+The syntax of `define-tuple-class' is very similar to that of `defstruct'.
+Restrictions:
+- if the `:include' clause is supplied, it must name either `dyn-tuple' or
+  another tuple class
+- only one `:constructor' clause is accepted, and it must not say `:constructor
+  nil'
+- the `:type' option is not accepted
+
+If no `:print-function' or `:print-method' option is supplied, a default
+print-function will be used.
+
+Along with the constructor function, a constructor macro will be defined,
+with the same name as the tuple class.  Its syntax will be the same as
+that of `dyn-tuple'."
+  (let ((name opts (if (symbolp name-and-opts) (values name-and-opts nil)
+		     (values (car name-and-opts) (cdr name-and-opts))))
+	(doc-string slot-descs (if (stringp (car body)) (values (car body) (cdr body))
+				 (values nil body)))
+	((ctor-name ctor-has-params? ctor-lambda-list
+	   (let ((opt (assoc ':constructor opts)))
+	     ;; TIL: you can have more than one constructor in a `defstruct'!  We don't handle that case.
+	     (when (> (count-if (fn (opt) (eq (car opt) ':constructor)) opts) 1)
+	       (error "`define-tuple-class' allows only one `:constructor' clause"))
+	     (if (and opt (cdr opt))
+		 (if (cddr opt)
+		     (values (cadr opt) t (caddr opt))
+		   (values (cadr opt) nil nil))
+	       (values (intern (format nil "~A-~A" ':make name) *package*) nil nil))))
+	 (slots (mapcar (fn (sd) (if (consp sd) (car sd) sd)) slot-descs))
+	 (conc-name (let ((conc-name-opt (assoc ':conc-name opts)))
+		      (if conc-name-opt
+			  (or (cadr conc-name-opt) "")
+			(format nil "~A-" name))))
+	 ((ctor-params (if ctor-has-params? (parse-boa-lambda-list ctor-lambda-list)
+			 slots))
+	  (keep-accessors (mapcar (fn (sd) (intern (format nil "~A~A" conc-name (car sd)) *package*))
+				  (remove-if (fn (sd) (and (consp sd)
+							   (getf (cddr sd) ':discard-on-copy)))
+					     slot-descs))))
+	 ((opts (remove ':constructor opts :key #'car))
+	  ((superclass (cadr (assoc ':include opts)))
+	   (opts (remove ':include opts :key #'car))))
+	 ((internal-ctor (intern (format nil "%~A" ctor-name) *package*)))
+	 (printer-name (and (null (assoc ':print-function opts)) (null (assoc ':print-object opts))
+			    (intern (format nil "~A-~A" '%print name) *package*)))
+	 (update-name (intern (format nil "~A-~A" '%update name) *package*))
+	 (rest-param (gensymx #:rest-))))
+    (unless ctor-name
+      (error "`define-tuple-class' doesn't accept `(:constructor nil)'"))
+    (when (find ':type opts :key #'car)
+      (error "`define-tuple-class' does not accept the `:type' option"))
+    (when superclass
+      (unless (subtypep superclass 'dyn-tuple)
+	(error "The superclass of a tuple class (specified with `:include') must be~%another tuple class, not ~A"
+	       superclass))
+      (setq keep-accessors (append (get superclass 'tuple-keep-accessors) keep-accessors)))
+    `(progn
+       (defstruct (,name
+		    (:include ,(or superclass 'dyn-tuple))
+		    (:constructor ,internal-ctor (descriptor contents hash-value
+						       . ,(if ctor-has-params? ctor-lambda-list
+							    `(&key . ,slots))))
+		    ,@(and printer-name
+		           `((:print-function ,printer-name)))
+		    . ,opts)
+	 ,@(and doc-string `(,doc-string))
+	 . ,(mapcar (fn (sd) (if (consp sd)
+				 (if (cdr sd)
+				     (list* (car sd) (cadr sd) (remove-property ':discard-on-copy (cddr sd)))
+				   sd)
+			       sd))
+		    slot-descs))
+       ,@(and printer-name
+	      `((defun ,printer-name (tuple stream level)
+		  (declare (ignore level))
+		  (print-tuple-class-instance tuple stream ',name
+					      ',(mapcar (fn (s) (cons (intern (symbol-name s) (symbol-package ':foo))
+								      s))
+							slots)))))
+       ,@(if ctor-has-params?
+	     `((defun ,ctor-name ,ctor-lambda-list
+		 (,internal-ctor (dyn-tuple-descriptor (empty-dyn-tuple)) (vector) nil
+				 . ,ctor-params)))
+	   `((defun ,ctor-name (&rest ,rest-param)
+	       (apply #',internal-ctor (dyn-tuple-descriptor (empty-dyn-tuple)) (vector) nil
+		      ,rest-param))))
+       (defun ,update-name (instance descriptor contents hash-value)
+	 (declare (optimize (speed 3) (safety 1))
+		  (ignorable instance))
+	 (let ((new-instance (,internal-ctor descriptor contents hash-value)))
+	   ,@(mapcar (fn (acc) `(setf (,acc new-instance) (,acc instance)))
+		     keep-accessors)
+	   new-instance))
+       (setf (get ',name 'tuple-updater) #',update-name)
+       ;; Constructor macro.
+       (defmacro ,name (&rest pairs)
+	 ,(format nil "Constructs a `~(~A~)' according to the supplied argument subforms.  Each~@
+		       argument subform can be a list of the form (`key-expr' `value-expr'), denoting~@
+		       a mapping from the value of `key-expr' to the value of `value-expr'; or a list~@
+		       of the form ($ `expression'), in which case the expression must evaluate to a~@
+		       tuple, denoting all its mappings.  The result is constructed from the denoted~@
+		       mappings in left-to-right order; so if a given key is supplied by more than one~@
+		       argument subform, its associated value will be given by the rightmost such~@
+		       subform."
+		  name)
+	 (rlabels (rec pairs '(,ctor-name))
+	   (rec (pairs form)
+	     (if (null pairs) form
+	       (rec (cdr pairs) `(with ,form ,(caar pairs) ,(cadar pairs)))))))
+       (setf (get ',name 'tuple-keep-accessors) ',keep-accessors)
+       ',name)))
+
+;; Gaaah, `remf' is destructive
+(defun remove-property (indicator plist)
+  (and plist
+       (if (eq (car plist) indicator)
+	   (cddr plist)
+	 (list* (car plist) (cadr plist)
+		(remove-property indicator (cddr plist))))))
+
+(declaim (inline update-tuple))
+(defun update-tuple (tuple descriptor contents hash-value)
+  (declare (optimize (speed 3)))
+  (let ((class-name (class-name (class-of tuple))))
+    (if (eq class-name 'dyn-tuple)
+	(make-dyn-tuple descriptor contents hash-value)
+      (funcall (the function (get class-name 'tuple-updater))
+	       tuple descriptor contents hash-value))))
 
 (defstruct (tuple-key
 	    (:constructor make-tuple-key (name default number &optional type type-check-fn))
@@ -261,12 +397,14 @@ checked."
 
 (defstruct (tuple-desc
 	     (:constructor make-tuple-desc-internal (key-set pairs lock serial-number)))
+  ;; Serial number (used for `reorder-map-map').
+  (serial-number 0 :type fixnum :read-only t)
   ;; The set (as an FSet ch-set) of `tuple-key's for which tuples using this index
   ;; contain values.
   (key-set nil :read-only t)
   ;; The pair vector, which contains two copies of the pair sequence, each pair
-  ;; represented as a fixnum: the key number is in the low-order `Tuple-Key-Number-
-  ;; Size' bits, and the value index is in the next `Tuple-Value-Index-Size' bits.
+  ;; represented as a fixnum: the key number is in the low-order `tuple-key-number-
+  ;; size' bits, and the value index is in the next `tuple-value-index-size' bits.
   (pairs (vector) :type simple-vector :read-only t)
   ;; The reorder lock.
   (lock nil :read-only t)
@@ -275,21 +413,17 @@ checked."
   ;; element is `nil' if the chunk is unchanged, else it is a vector of indices
   ;; into the source tuple (where an index of `nil' indicates an insertion).  (mutable)
   (reorder-map-map (empty-ch-map nil 'tuple-desc-compare 'eql-compare))
-  ;; Cache used by `Tuple-With': for each key not in this descriptor but that has been
+  ;; Cache used by `tuple-with': for each key not in this descriptor but that has been
   ;; added to tuples with this descriptor, the descriptor for the new tuple.  (mutable)
   (next-desc-map (empty-ch-map nil 'key-compare 'eql-compare))
-  ;; Serial number (used for `Reorder-Map-Map').
-  (serial-number 0 :type fixnum :read-only t))
+  ;; Similarly for `tuple-less'.
+  (prev-desc-map (empty-ch-map nil 'key-compare 'eql-compare)))
 
-(deflex +tuple-desc-next-serial-number+ 0)
-
-(deflex +tuple-desc-next-serial-number-lock+ (make-lock))
+(define-atomic-series +tuple-desc-next-serial-number+)
 
 (defun make-tuple-desc (key-set pairs)
   (make-tuple-desc-internal key-set pairs (make-lock)
-			    (with-lock (+tuple-desc-next-serial-number-lock+)
-			      (prog1 +tuple-desc-next-serial-number+
-				(incf +tuple-desc-next-serial-number+)))))
+			    (increment-atomic-series +tuple-desc-next-serial-number+)))
 
 (deflex +tuple-descriptor-map+ (empty-ch-map))
 
@@ -314,7 +448,7 @@ checked."
 
 ;;; Urgh, Allegro doesn't obey inline declarations, so we use a macro for this.
 ;;; This takes its argument doubled for the convenience of the common case (lookup).
-;;; &&& These numbers are SWAGs and may be too small.  See `Tuple-Reorder-Keys'.
+;;; &&& These numbers are SWAGs and may be too small.  See `tuple-reorder-keys'.
 (defmacro tuple-window-size (nkeys*2)
   (let ((nkeys*2-var (gensymx #:nkeys*2-)))
     `(let ((,nkeys*2-var ,nkeys*2))
@@ -396,8 +530,9 @@ don't worry about locking it, either.")
 			  ;;; we come through here.
 			  (not (= 0 (logand (tuple-random-value) tuple-reorder-frequency))))
 		(tuple-reorder-keys tuple i))
-	      (return-from tuple-lookup (values t val)))))))
-    (values nil nil)))
+	      ;; Third value is valid only if this is called with `no-reorder?' true.
+	      (return-from tuple-lookup (values t val pr)))))))
+    (values nil nil nil)))
 
 (defun tuple-reorder-keys (tuple idx)
   (declare (optimize (speed 3) (safety 0)))
@@ -471,20 +606,22 @@ don't worry about locking it, either.")
 					      (hash-unmix (hash-value-fixnum val)
 							  (hash-value-fixnum prev-val))))))))
 	      (setf (svref new-chunk val-idx) val)
-	      (if single-chunk? (make-dyn-tuple desc new-chunk new-hash)
+	      (if single-chunk? (update-tuple tuple desc new-chunk new-hash)
 		(progn
 		  (dotimes (i (length contents))
 		    (setf (svref new-contents i) (svref contents i)))
 		  (setf (svref new-contents ichunk) new-chunk)
-		  (make-dyn-tuple desc new-contents new-hash))))))
+		  (update-tuple tuple desc new-contents new-hash))))))
       (let ((old-desc (dyn-tuple-descriptor tuple)))
 	(unless (< (the fixnum (size (tuple-desc-key-set old-desc)))
 		   (1- (ash 1 tuple-value-index-size)))
 	  (error "Tuple too long (limit ~D pairs in this implementation)."
 		 (ash 1 tuple-value-index-size)))
 	(let ((new-desc new-key-set
-		(let ((nd (lookup (tuple-desc-next-desc-map old-desc) key)))
-		  (if nd (values nd (tuple-desc-key-set nd))
+		;; Avoiding GF dispatch on this lookup.  (We expect it to usually succeed.)
+		(let ((nd? nd (ch-map-tree-lookup (ch-map-contents (tuple-desc-next-desc-map old-desc)) key
+						  #'key-hash-value #'key-compare)))
+		  (if nd? (values nd (tuple-desc-key-set nd))
 		    (let ((nks (with (tuple-desc-key-set old-desc) key))
 			  ;; The read memory barrier pairs with the write memory barrier below;
 			  ;; it ensures that the reads done by the `lookup' see any relevant writes.
@@ -495,21 +632,20 @@ don't worry about locking it, either.")
 			(setf (lookup (tuple-desc-next-desc-map old-desc) key) nd))
 		      (values nd nks)))))
 	      ((nkeys (size new-key-set))
-	       ((window-size (tuple-window-size (* nkeys 2)))))
-	      (old-pairs (tuple-desc-pairs old-desc)))
+	       ((window-size (tuple-window-size (* nkeys 2))))))
 	  (declare (type (unsigned-byte #.tuple-value-index-size) nkeys))
 	  (unless new-desc
 	    ;; Lock out reorderings while we do this.  One might think we also need a
-	    ;; lock to protect `+Tuple-Descriptor-Map+', but actually it doesn't hurt
+	    ;; lock to protect `+tuple-descriptor-map+', but actually it doesn't hurt
 	    ;; anything if we lose an occasional entry -- some tuples will use a
 	    ;; descriptor not in the map, but nothing goes wrong as a consequence.
 	    (with-lock ((tuple-desc-lock old-desc))
-	      (let ((new-pairs (make-array (* 2 nkeys)))
+	      (let ((old-pairs (tuple-desc-pairs old-desc))
+		    (new-pairs (make-array (* 2 nkeys)))
 		    (key-num (tuple-key-number key))
 		    ;; The new value goes at the end.
 		    ((new-pr (logior key-num (ash (1- nkeys) tuple-key-number-size)))))
 		(declare (fixnum key-num))
-		(setq new-desc (make-tuple-desc new-key-set new-pairs))
 		;; The new pair goes just outside the window, if the window is full.
 		(dotimes (i (min (1- nkeys) window-size))
 		  (setf (svref new-pairs i) (svref old-pairs i)))
@@ -535,7 +671,8 @@ don't worry about locking it, either.")
 			(declare (fixnum j))
 			(setf (svref new-pairs (+ j 2)) (svref old-pairs j))))
 		  (declare (fixnum i pr lim))
-		  (setf (svref new-pairs (1+ i)) pr))))
+		  (setf (svref new-pairs (1+ i)) pr))
+		(setq new-desc (make-tuple-desc new-key-set new-pairs))))
 	    ;; Technically, we need a memory barrier to make sure the new map value
 	    ;; is fully constructed before being made available to other threads.
 	    (setq +tuple-descriptor-map+
@@ -543,32 +680,85 @@ don't worry about locking it, either.")
 		      (with +tuple-descriptor-map+ new-key-set new-desc)
 		    (write-memory-barrier)))
 	    (setf (lookup (tuple-desc-next-desc-map old-desc) key) new-desc))
-	  (let ((reorder-map (tuple-get-reorder-map old-desc new-desc))
-		(old-chunks (dyn-tuple-contents tuple)))
-	    (do ((i 0 (1+ i))
-		 (n nkeys (- n tuple-value-chunk-size))
-		 (reorder-map reorder-map (cdr reorder-map))
-		 (new-chunks nil))
-		((<= n 0)
-		 (let ((prev-hash (dyn-tuple-hash-value tuple))
-		       ((new-hash (and prev-hash (hash-mix prev-hash (key-hash-value key)
-							   (hash-value-fixnum val))))))
-		   (if (cdr new-chunks)
-		       (make-dyn-tuple new-desc (coerce (nreverse new-chunks) 'vector) new-hash)
-		     (make-dyn-tuple new-desc (car new-chunks) new-hash))))
-	      (declare (fixnum i n))
-	      (if (null (car reorder-map))
-		  (push (if (<= (1- nkeys) tuple-value-chunk-size) old-chunks
-			  (svref old-chunks i))
-			new-chunks)
-		(let ((chunk-len (min n tuple-value-chunk-size))
-		      ((new-chunk (make-array chunk-len))))
-		  (dotimes (i chunk-len)
-		    (let ((old-idx (svref (car reorder-map) i)))
-		      (setf (svref new-chunk i)
-			    (if old-idx (tuple-contents-ref (1- nkeys) old-chunks old-idx)
-			      val))))
-		  (push new-chunk new-chunks))))))))))
+	  (let ((prev-hash (dyn-tuple-hash-value tuple))
+		((new-hash (and prev-hash (hash-mix prev-hash (key-hash-value key)
+						    (hash-value-fixnum val))))))
+	    (tuple-reformat-contents tuple old-desc new-desc new-hash val)))))))
+
+(defun tuple-less (tuple key)
+  (declare (optimize (debug 3)))
+  (let ((val val? (tuple-lookup tuple key)))
+    (if (not val?)
+	tuple
+      (let ((old-desc (dyn-tuple-descriptor tuple))
+	    ((new-desc new-key-set
+	       (let ((nd? nd (ch-map-tree-lookup (ch-map-contents (tuple-desc-prev-desc-map old-desc)) key
+						 #'key-hash-value #'key-compare)))
+		 (if nd (values nd (tuple-desc-key-set nd))
+		   (let ((nks (less (tuple-desc-key-set old-desc) key))
+			 ((nd (lookup (prog1 +tuple-descriptor-map+
+					(read-memory-barrier))
+				      nks))))
+		     (when nd?
+		       (setf (lookup (tuple-desc-prev-desc-map old-desc) key) nd))
+		     (values nd nks)))))
+	     ((nkeys (size new-key-set)))))
+	(declare (type (unsigned-byte #.tuple-value-index-size) nkeys))
+	(unless new-desc
+	  (with-lock ((tuple-desc-lock old-desc))
+	    (let ((val? val old-pr (tuple-lookup tuple key t))
+		  ((old-val-idx (ash old-pr (- tuple-key-number-size))))
+		  (old-pairs (tuple-desc-pairs old-desc))
+		  (new-pairs (make-array (* 2 nkeys)))
+		  (key-num (tuple-key-number key))
+		  (new-i 0))
+	      (declare (ignore val? val))
+	      ;; &&& We could try harder to maximize the number of shared chunks.
+	      (dotimes (old-i (length old-pairs))
+		(let ((pr (svref old-pairs old-i)))
+		  (unless (= (logand pr tuple-key-number-mask) key-num)
+		    (let ((val-idx (ash pr (- tuple-key-number-size))))
+		      (setf (svref new-pairs new-i)
+			    (if (< val-idx old-val-idx) pr
+			      (logior (logand pr tuple-key-number-mask)
+				      (ash (1- val-idx) tuple-key-number-size))))
+		      (incf new-i)))))
+	      (setq new-desc (make-tuple-desc new-key-set new-pairs))))
+	  (setq +tuple-descriptor-map+
+		(prog1
+		    (with +tuple-descriptor-map+ new-key-set new-desc)
+		  (write-memory-barrier)))
+	  (setf (lookup (tuple-desc-prev-desc-map old-desc) key) new-desc))
+	(let ((old-hash (dyn-tuple-hash-value tuple))
+	      ((new-hash (and old-hash (hash-unmix old-hash (key-hash-value key) (hash-value-fixnum val))))))
+	  (tuple-reformat-contents tuple old-desc new-desc new-hash))))))
+
+(defun tuple-reformat-contents (tuple old-desc new-desc hash-value &optional new-val)
+  (let ((reorder-map (tuple-get-reorder-map old-desc new-desc))
+	(old-nkeys (size (tuple-desc-key-set old-desc)))
+	(new-nkeys (size (tuple-desc-key-set new-desc)))
+	(old-chunks (dyn-tuple-contents tuple)))
+    (do ((i 0 (1+ i))
+	 (n new-nkeys (- n tuple-value-chunk-size))
+	 (reorder-map reorder-map (cdr reorder-map))
+	 (new-chunks nil))
+	((<= n 0)
+	 (if (cdr new-chunks)
+	     (update-tuple tuple new-desc (coerce (nreverse new-chunks) 'vector) hash-value)
+	   (update-tuple tuple new-desc (car new-chunks) hash-value)))
+      (declare (fixnum i n))
+      (if (null (car reorder-map))
+	  (push (if (<= old-nkeys tuple-value-chunk-size) old-chunks
+		  (svref old-chunks i))
+		new-chunks)
+	(let ((chunk-len (min n tuple-value-chunk-size))
+	      ((new-chunk (make-array chunk-len))))
+	  (dotimes (i chunk-len)
+	    (let ((old-idx (svref (car reorder-map) i)))
+	      (setf (svref new-chunk i)
+		    (if old-idx (tuple-contents-ref old-nkeys old-chunks old-idx)
+		      new-val))))
+	  (push new-chunk new-chunks))))))
 
 (defun tuple-get-reorder-map (old-desc new-desc)
   ;; Again, we don't bother with locking -- it doesn't hurt if we occasionally
@@ -578,25 +768,43 @@ don't worry about locking it, either.")
 	    (tuple-make-reorder-map old-desc new-desc))))
 
 (defun tuple-make-reorder-map (old-desc new-desc)
-  ;(declare (optimize (speed 3) (safety 0)))
+  ;; Safety 0 tickles a bug in ARM64 codegen in SBCL 2.6.5 and probably earlier.
+  (declare (optimize (speed 3) (safety #+(and sbcl arm64) 1
+				       #-(and sbcl arm64) 0)))
   (let ((old-pairs (tuple-desc-pairs old-desc))
-	(new-size (size (tuple-desc-key-set new-desc)))
+	(new-size (the fixnum (size (tuple-desc-key-set new-desc))))
 	(new-pairs (tuple-desc-pairs new-desc))
-	((new-nchunks (ceiling new-size tuple-value-chunk-size)))
+	((new-nchunks (ceiling new-size tuple-value-chunk-size))
+	 (key-by-idx (make-array new-size)))
 	(result nil))
+    ;; Initialize `key-by-idx' to contain, for each index within the tuple, the corresponding key number.
+    (dotimes (i new-size)
+      (let ((pr (the fixnum (svref new-pairs (+ i new-size)))))
+	(setf (svref key-by-idx (ash pr (- tuple-key-number-size)))
+	      (logand pr tuple-key-number-mask))))
     (dotimes (ichunk new-nchunks)
       (let ((chunk (make-array (min tuple-value-chunk-size
 				    (- new-size (* ichunk tuple-value-chunk-size)))))
 	    (changed? nil))
 	(dotimes (i (length chunk))
 	  (let ((new-idx (+ (* ichunk tuple-value-chunk-size) i))
-		((new-pr (cl:find new-idx new-pairs
-				  :key #'(lambda (pr)
-					   (ash pr (- tuple-key-number-size)))))
-		 ((old-pr (cl:find (logand new-pr tuple-key-number-mask)
-				   old-pairs
-				   :key #'(lambda (pr)
-					    (logand pr tuple-key-number-mask))))
+		(old-size (the fixnum (size (tuple-desc-key-set old-desc))))
+		((new-key (the fixnum (svref key-by-idx new-idx)))
+		 ;; Since the second half of the pair vector is in key order, we can do binary
+		 ;; search to find the pair.
+		 ((old-pr (do ((lo old-size)
+			       (hi (1- (* 2 old-size))))
+			      ((< hi lo) nil)
+			    (declare (fixnum lo hi))
+			    (let ((mid (floor (+ lo hi) 2))
+				  ((old-pr (the fixnum (svref old-pairs mid)))
+				   ((old-key (logand old-pr tuple-key-number-mask)))))
+			      (cond ((< old-key new-key)
+				     (setq lo (1+ mid)))
+				    ((> old-key new-key)
+				     (setq hi (1- mid)))
+				    (t
+				     (return old-pr))))))
 		  ((old-idx (and old-pr (ash old-pr (- tuple-key-number-size))))))))
 	    (unless (eql old-idx new-idx)
 	      (setq changed? t))
@@ -642,9 +850,9 @@ When done, returns `value'."
 	   ;; We use the second copy of the pairs, which won't change underneath us.
 	   (let ((,pr-var (the fixnum (svref ,pairs-var (+ ,idx-var ,size-var))))
 		 ((,val-idx-var (ash ,pr-var (- tuple-key-number-size)))
-		  ((,key-var (lookup +tuple-key-seq+
-				     (logand ,pr-var tuple-key-number-mask)))
-		   (,value-var (tuple-contents-ref ,size-var ,contents-var ,val-idx-var)))))
+		  (,key-var (lookup +tuple-key-seq+
+				    (logand ,pr-var tuple-key-number-mask)))
+		  ((,value-var (tuple-contents-ref ,size-var ,contents-var ,val-idx-var)))))
 	     . ,body))
 	 ,value-form))))
 
@@ -664,11 +872,28 @@ When done, returns `value'."
       (write (list (tuple-key-name key) val) :stream stream))
     (format stream " >")))
 
+(defun print-tuple-class-instance (tuple stream class slots)
+  (pprint-logical-block (stream nil :prefix (format nil "#~~< ~@[~S~]" class)
+				    :suffix " >")
+    (do-tuple (key val tuple)
+      (pprint-pop)
+      (write-char #\Space stream)
+      (pprint-newline ':fill stream)
+      (write (list (tuple-key-name key) val) :stream stream))
+    (dolist (slot slots)
+      (pprint-pop)
+      (write-char #\Space stream)
+      (pprint-newline ':fill stream)
+      (write (car slot) :stream stream)
+      (write-char #\Space stream)
+      (write (slot-value tuple (cdr slot)) :stream stream))))
+
 (defmethod compare ((tup1 dyn-tuple) (tup2 dyn-tuple))
   ;; The ordering this imposes is not easily described, but is stable within a session.
   ;; If the key sets are equal, the values are compared in key order, which is the order
   ;; in which the keys were created in the session.  If the key sets aren't equal, we just
   ;; use the result of comparing them.
+  ;; This gets the same result as if we converted them to wb-maps before comparing.
   (let ((desc1 (dyn-tuple-descriptor tup1))
 	(desc2 (dyn-tuple-descriptor tup2))
 	((key-set-1 (tuple-desc-key-set desc1))
@@ -709,6 +934,17 @@ When done, returns `value'."
   (check-type key tuple-key)
   (tuple-with tuple key value))
 
+(defmethod less ((tuple dyn-tuple) key &optional (value nil value?))
+  (declare (ignore value))
+  (check-two-arguments value? 'less 'tuple)
+  (check-type key tuple-key)
+  (tuple-less tuple key))
+
+(defmethod contains? ((tuple dyn-tuple) key &optional (value nil value?))
+  (declare (ignore value))
+  (check-two-arguments value? 'contains? 'tuple)
+  (n-values 1 (tuple-lookup tuple key)))
+
 (define-condition fset2:tuple-key-unbound-error (fset2:lookup-error)
     ((tuple :initarg :tuple :reader fset2:tuple-key-unbound-error-tuple)
      (key :initarg :key :reader fset2:tuple-key-unbound-error-key))
@@ -736,19 +972,23 @@ When done, returns `value'."
 (defmethod size ((tuple dyn-tuple))
   (size (tuple-desc-key-set (dyn-tuple-descriptor tuple))))
 
+;;; Old name, never documented and now deprecated.
 (defmethod at-rank ((tup dyn-tuple) rank)
+  (at-index tup rank))
+
+(defmethod at-index ((tup dyn-tuple) idx)
   (let ((desc (dyn-tuple-descriptor tup))
-	((size (size (tuple-desc-key-set desc)))
-	 (pairs (tuple-desc-pairs desc)))
-	(contents (dyn-tuple-contents tup)))
-    (unless (and (>= rank 0) (< rank size))
-      (error 'simple-type-error :datum rank :expected-type `(integer 0 (,size))
-	     :format-control "Rank ~D out of bounds on ~A"
-	     :format-arguments (list rank tup)))
-    ;; We use the second copy of the pairs, which won't change underneath us.
-    (let ((pr (svref pairs (+ rank size))))
+	((pairs (tuple-desc-pairs desc))
+	 ((nkeys (ash (length pairs) -1)))))
+    (unless (and (>= idx 0) (< idx nkeys))
+      (error 'simple-type-error :datum idx :expected-type `(integer 0 (,nkeys))
+				:format-control "Index ~D out of bounds on ~A"
+				:format-arguments (list idx tup)))
+    (let ((contents (dyn-tuple-contents tup))
+	  ;; We use the second copy of the pairs, which won't change underneath us.
+	  (pr (the fixnum (svref pairs (+ idx nkeys)))))
       (values (lookup +tuple-key-seq+ (logand pr tuple-key-number-mask))
-	      (tuple-contents-ref size contents (ash pr (- tuple-key-number-size)))))))
+	      (tuple-contents-ref nkeys contents (ash pr (- tuple-key-number-size)))))))
 
 (defgeneric tuple-merge (tuple1 tuple2 &optional val-fn)
   (:documentation "Returns a new tuple containing all the keys of `tuple1' and `tuple2',
@@ -848,6 +1088,46 @@ of calling `val-fn' on the value from `tuple1' and the value from `tuple2'.
 (defmethod make-load-form ((key tuple-key) &optional environment)
   (declare (ignore environment))
   `(get-tuple-key ',(tuple-key-name key) ',(tuple-key-default key)))
+
+
+(defun parse-boa-lambda-list (lambda-list)
+  (rlabels (normal lambda-list)
+    (normal (lambda-list)
+      (and lambda-list
+	   (or (check-keyword lambda-list)
+	       (cons (car lambda-list) (normal (cdr lambda-list))))))
+    (parse-&optional (lambda-list)
+      (and lambda-list
+	   (or (check-keyword lambda-list)
+	       (cons (if (consp (car lambda-list)) (caar lambda-list) (car lambda-list))
+		     (parse-&optional (cdr lambda-list))))))
+    (parse-&key (lambda-list)
+      (and lambda-list
+	   (or (check-keyword lambda-list)
+	       (cons (if (consp (car lambda-list))
+			 (if (consp (caar lambda-list)) (cadaar lambda-list)
+			   (caar lambda-list))
+		       (car lambda-list))
+		     (parse-&key (cdr lambda-list))))))
+    (parse-&rest (lambda-list)
+      (if lambda-list
+	  (cons (car lambda-list)
+		(and (cdr lambda-list)
+		     (or (check-keyword (cdr lambda-list))
+			 (error "Multiple `&rest' parameters not allowed"))))
+	(error "Missing `&rest' parameter")))
+    (parse-&aux (lambda-list)
+      (and lambda-list
+	   (if (check-keyword lambda-list)
+	       (error "`~A' is not allowed after `&aux'" (car lambda-list))
+	     (cons (car lambda-list)
+		   (parse-&aux (cdr lambda-list))))))
+    (check-keyword (lambda-list)
+      (case (car lambda-list)
+	(&optional (parse-&optional (cdr lambda-list)))
+	(&key (parse-&key (cdr lambda-list)))
+	(&rest (parse-&rest (cdr lambda-list)))
+	(&aux (parse-&aux (cdr lambda-list)))))))
 
 
 ;;; ================================================================================
